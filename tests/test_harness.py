@@ -200,8 +200,10 @@ def test_replay_provider_and_parallel_run(tmp_path):
 
     cand = providers.ReplayProvider(str(rec), "replayed")
     summary = run(items, [cand], MockJudge(), tmp_path / "out", workers=3, log=lambda *a: None)
-    assert summary["models"]["replayed"]["items"] == 3
-    assert summary["models"]["replayed"]["overall_pct"] == 100.0
+    assert summary["models"]["replayed"]["items"] == 4
+    assert summary["models"]["replayed"]["overall_pct"] < 100.0
+    assert summary["models"]["replayed"]["error_count"] == 1
+    assert summary["models"]["replayed"]["error_rate"] == pytest.approx(0.25)
     assert len(summary["errors"]) == 1  # the fourth item has no recorded answer
 
 

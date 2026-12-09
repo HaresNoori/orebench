@@ -113,23 +113,40 @@ def judge_prompt(item: dict, response: str) -> str:
     )
 
 
-def parse_judge(text: str, item: dict) -> dict[str, int]:
-    """Parse judge JSON into {criterion_id: awarded}, clamped to [0, points]. Missing = 0."""
+def parse_judge_with_status(text: str, item: dict) -> tuple[dict[str, int], bool]:
+    """Parse judge JSON into ({criterion_id: awarded}, parse_error).
+
+    ``parse_error`` is True when the reply lacks valid JSON, lacks a ``criteria``
+    list, or (for non-empty rubrics) yields no valid criterion score, so parse
+    failures are never silently conflated with genuine 0 scores.
+    """
     pts = {r["id"]: int(r["points"]) for r in item["rubric"]}
     awarded = {rid: 0 for rid in pts}
     m = re.search(r"\{.*\}", text or "", re.DOTALL)
     if not m:
-        return awarded
+        return awarded, True
     try:
         obj = json.loads(m.group(0))
     except json.JSONDecodeError:
-        return awarded
-    for c in obj.get("criteria", []) if isinstance(obj, dict) else []:
+        return awarded, True
+    if not isinstance(obj, dict) or not isinstance(obj.get("criteria"), list):
+        return awarded, True
+    matched = 0
+    for c in obj["criteria"]:
         rid = c.get("id") if isinstance(c, dict) else None
         if rid in pts:
             v = parse_number(c.get("awarded"))
             if v is not None:
                 awarded[rid] = int(max(0, min(pts[rid], round(v))))
+                matched += 1
+    if pts and matched == 0:
+        return awarded, True
+    return awarded, False
+
+
+def parse_judge(text: str, item: dict) -> dict[str, int]:
+    """Parse judge JSON into {criterion_id: awarded}, clamped to [0, points]. Missing = 0."""
+    awarded, _ = parse_judge_with_status(text, item)
     return awarded
 
 
@@ -158,6 +175,9 @@ class MockJudge:
         frac = 1.0 if recall >= 0.9 else (0.0 if recall < 0.3 else (recall - 0.3) / 0.6)
         return {r["id"]: int(round(r["points"] * frac)) for r in item["rubric"]}
 
+    def grade_with_status(self, item: dict, response: str) -> tuple[dict[str, int], bool]:
+        return self.grade(item, response), False
+
 
 class ReplayJudge:
     """Grades from judge outputs recorded elsewhere: one file per item, <dir>/<item_id>.json,
@@ -174,13 +194,16 @@ class ReplayJudge:
     def name(self) -> str:
         return self.label
 
-    def grade(self, item: dict, response: str) -> dict[str, int]:
+    def grade_with_status(self, item: dict, response: str) -> tuple[dict[str, int], bool]:
         f = self.directory / f"{item['id']}.json"
         if not f.exists():
             from .providers import ProviderError
 
             raise ProviderError(f"no recorded judgement for {item['id']}")
-        return parse_judge(f.read_text(encoding="utf-8"), item)
+        return parse_judge_with_status(f.read_text(encoding="utf-8"), item)
+
+    def grade(self, item: dict, response: str) -> dict[str, int]:
+        return self.grade_with_status(item, response)[0]
 
 
 class LLMJudge:
@@ -192,9 +215,12 @@ class LLMJudge:
     def name(self) -> str:
         return self.provider.name
 
-    def grade(self, item: dict, response: str) -> dict[str, int]:
+    def grade_with_status(self, item: dict, response: str) -> tuple[dict[str, int], bool]:
         text = self.provider.complete(JUDGE_SYSTEM, judge_prompt(item, response), self.max_tokens)
-        return parse_judge(text, item)
+        return parse_judge_with_status(text, item)
+
+    def grade(self, item: dict, response: str) -> dict[str, int]:
+        return self.grade_with_status(item, response)[0]
 
 
 @dataclass
@@ -206,6 +232,8 @@ class ItemScore:
     rubric_max: int
     numeric: list[NumericResult] = field(default_factory=list)
     run: int = 1
+    judge_parse_error: bool = False
+    error: str | None = None
 
     @property
     def earned(self) -> int:
@@ -221,11 +249,34 @@ class ItemScore:
 
 
 def score_item(item: dict, response: str, judge) -> ItemScore:
+    if hasattr(judge, "grade_with_status"):
+        awarded, parse_error = judge.grade_with_status(item, response)
+    else:
+        awarded, parse_error = judge.grade(item, response), False
     return ItemScore(
         item_id=item["id"],
         category=item["category"],
         difficulty=item["difficulty"],
-        rubric_awarded=judge.grade(item, response),
+        rubric_awarded=awarded,
         rubric_max=sum(int(r["points"]) for r in item["rubric"]),
         numeric=score_numeric(item, response),
+        judge_parse_error=parse_error,
+    )
+
+
+def failed_item_score(item: dict, error: str, run: int = 1) -> ItemScore:
+    """Build a zero-earned ItemScore with full available denominator for errored items."""
+    return ItemScore(
+        item_id=item["id"],
+        category=item["category"],
+        difficulty=item["difficulty"],
+        rubric_awarded={r["id"]: 0 for r in item["rubric"]},
+        rubric_max=sum(int(r["points"]) for r in item["rubric"]),
+        numeric=[
+            NumericResult(c["name"], float(c["value"]), None, False, int(c.get("points", 2)))
+            for c in item.get("numeric_checks", [])
+        ],
+        run=run,
+        judge_parse_error=False,
+        error=error,
     )
