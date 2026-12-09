@@ -24,17 +24,10 @@ from .runner import results_markdown, run
 from .scoring import LLMJudge, MockJudge, ReplayJudge
 
 
-def heldout_violations(items: list[dict], split: str) -> list[str]:
-    """Reasons these items count as held-out material that an API provider must not see."""
-    why = []
-    if split in ("private", "all") and any(it.get("split") == "private" for it in items):
-        why.append("private split")
-    for it in items:
-        tier = str(it.get("tier", "")).lower()
-        if it.get("split") == "private" or tier in ("hard", "visual") or str(it.get("modality", "")).lower() == "visual"                 or it.get("image") or it.get("images"):
-            why.append("held-out items (split private, tier hard/visual or image items)")
-            break
-    return why
+def heldout_violations(items: list[dict]) -> list[str]:
+    """Reasons an API provider must not receive these items."""
+    n = sum(1 for it in items if it.get("split") != "public")
+    return [f"{n} item(s) not marked split: public"] if n else []
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -57,9 +50,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-spend", type=float, default=None, metavar="USD",
                     help="stop scheduling new calls once total spend reaches this (needs --prices for every API model)")
     ap.add_argument("--temperature", type=float, default=None, help="sampling temperature (default: provider default)")
-    ap.add_argument("--seed", type=int, default=0, help="fixed seed, sent where the API supports one (default 0)")
+    ap.add_argument("--seed", type=int, default=None, help="seed, sent where the API supports one (default: not sent)")
     ap.add_argument("--allow-heldout", action="store_true",
-                    help="permit API providers to see private-split or hard/visual-tier items (refused by default)")
+                    help="permit API providers to receive items not marked split: public (refused by default)")
     args = ap.parse_args(argv)
 
     if args.check_keys:
@@ -92,9 +85,9 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("give --judge provider:model_id (ideally a different vendor from the candidates)")
         specs = list(args.model) + ([args.judge] if args.judge and not args.judge.startswith("replay:") else [])
         if any(is_api_spec(x) for x in specs) and not args.allow_heldout:
-            why = heldout_violations(items, args.split)
+            why = heldout_violations(items)
             if why:
-                print("refusing to send held-out material to an API provider (" + "; ".join(why)
+                print("refusing to send these items to an API provider (" + "; ".join(why)
                       + "). Re-run with --allow-heldout if this is intended.", file=sys.stderr)
                 return 2
         try:
@@ -119,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     tracker = SpendTracker(prices, args.max_spend)
     settings = {"temperature": args.temperature, "seed": args.seed, "max_tokens": args.max_tokens,
                 "runs": args.runs, "workers": args.workers, "max_spend_usd": args.max_spend,
-                "prices_file": args.prices, "allow_heldout": args.allow_heldout, "split": args.split}
+                "prices_supplied": bool(args.prices), "allow_heldout": args.allow_heldout, "split": args.split}
     summary = run(items, candidates, judge, out, max_tokens=args.max_tokens, workers=args.workers, runs=args.runs,
                   tracker=tracker, settings=settings)
     sp = summary["spend"]

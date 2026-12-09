@@ -262,10 +262,9 @@ def test_heldout_gate_blocks_api_providers_without_flag(tmp_path, monkeypatch, c
     monkeypatch.setattr(providers, "_post_json", lambda *a, **k: pytest.fail("a call was made"))
     pub = load_split("public")[:2]
     private = [dict(it, split="private") for it in pub]
-    hard = [dict(it, tier="hard") for it in pub]
-    visual = [dict(it, tier="visual") for it in pub]
+    nosplit = [{k: v for k, v in it.items() if k != "split"} for it in pub]
     easy = [dict(it, difficulty=1) for it in pub]
-    for bank, split in ((private, "private"), (hard, "public"), (visual, "public")):
+    for bank, split in ((private, "private"), (nosplit, "public")):
         monkeypatch.setattr(cli, "load_split", lambda s, bank=bank: bank)
         monkeypatch.setattr(cli, "check_items", lambda items: [])
         for model in ("anthropic:m", "openai:m", "google:m", "bedrock:m"):
