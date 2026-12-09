@@ -102,6 +102,7 @@ def run(items: list[dict], candidates: list, judge, out_dir: Path, max_tokens: i
     def one(cand, item):
         t0 = time.time()
         cu = (None, None, None)
+        resp = None
         judge.reset()
         try:
             tracker.check()
@@ -112,7 +113,7 @@ def run(items: list[dict], candidates: list, judge, out_dir: Path, max_tokens: i
                 cu = tracker.record(cand.name, pop_usage())
             sc = score_item(item, resp, judge)
         except ProviderError as exc:
-            return item, None, None, str(exc), 0.0, cu, judge.last_usage()
+            return item, resp, None, str(exc), 0.0, cu, judge.last_usage()
         return item, resp, sc, None, time.time() - t0, cu, judge.last_usage()
 
     with responses_path.open("w", encoding="utf-8") as rf:
